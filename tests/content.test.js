@@ -1,114 +1,85 @@
-/**
- * Tests for content.js helper functions and DOM manipulation
- */
-
 const $ = require('jquery');
-global.$ = $;
-
-beforeAll(() => {
-  jest.spyOn(console, 'log').mockImplementation(() => {});
-});
-
-afterAll(() => {
-  console.log.mockRestore();
-});
-
-// Load insertSummary from content.js by extracting just that function
 const fs = require('fs');
 const path = require('path');
-const contentCode = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
 
-// Extract insertSummary function (it's defined outside the $(document).ready block)
-const insertSummaryCode = contentCode.substring(contentCode.indexOf('function insertSummary'));
-eval(insertSummaryCode);
+global.$ = $;
 
-// ---------------------------------------------------------------------------
-// insertSummary
-// ---------------------------------------------------------------------------
+// Stub chrome APIs
+global.chrome = {
+  runtime: {
+    getURL: (p) => `chrome-extension://fake/${p}`,
+    sendMessage: jest.fn(),
+  },
+};
+
+// Extract insertSummary (defined outside jQuery ready block)
+const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+const fnSrc = src.substring(src.indexOf('function insertSummary'));
+(0, eval)(fnSrc);
+
+beforeAll(() => jest.spyOn(console, 'log').mockImplementation());
+afterAll(() => console.log.mockRestore());
+
+// ── insertSummary ───────────────────────────────────────────────────────
 describe('insertSummary', () => {
   beforeEach(() => {
     document.body.innerHTML = `
       <table>
-        <tr id="123" class="athing">
-          <td class="title"><a>Article Title</a></td>
-        </tr>
-        <tr>
-          <td>subtext row</td>
-        </tr>
-        <tr class="loader-row">
-          <td colspan="2"></td>
-          <td><div class="loader"></div></td>
-        </tr>
-      </table>
-    `;
+        <tr id="42" class="athing"><td class="title"><a>Title</a></td></tr>
+        <tr><td>subtext</td></tr>
+        <tr class="loader-row"><td colspan="2"></td><td><div class="loader"></div></td></tr>
+      </table>`;
   });
 
-  afterEach(() => {
-    document.body.innerHTML = '';
+  test('injects a .summary row into the DOM', () => {
+    insertSummary('42', 'Hello world');
+    expect(document.querySelector('.summary')).not.toBeNull();
+    expect(document.querySelector('.summary p').textContent).toBe('Hello world');
   });
 
-  test('inserts summary row after the article row', () => {
-    insertSummary('123', 'This is a summary');
-    const summaryRow = document.querySelector('.summary');
-    expect(summaryRow).not.toBeNull();
-    expect(summaryRow.textContent).toContain('This is a summary');
+  test('removes the loader row', () => {
+    insertSummary('42', 'text');
+    expect(document.querySelector('.loader-row')).toBeNull();
   });
 
-  test('removes loader row after inserting summary', () => {
-    insertSummary('123', 'Summary text');
-    const loader = document.querySelector('.loader-row');
-    expect(loader).toBeNull();
+  test('wraps summary in .summary-wrapper > .vl > p', () => {
+    insertSummary('42', 'x');
+    expect(document.querySelector('.summary-wrapper .vl p')).not.toBeNull();
   });
 
-  test('summary contains the correct HTML structure', () => {
-    insertSummary('123', 'Test summary');
-    const wrapper = document.querySelector('.summary-wrapper');
-    expect(wrapper).not.toBeNull();
-    const vl = document.querySelector('.vl');
-    expect(vl).not.toBeNull();
-    const p = vl.querySelector('p');
-    expect(p).not.toBeNull();
-    expect(p.textContent).toBe('Test summary');
+  test('handles HTML entities in summary text safely', () => {
+    insertSummary('42', 'A &amp; B');
+    expect(document.querySelector('.summary p').innerHTML).toContain('A &amp; B');
   });
 });
 
-// ---------------------------------------------------------------------------
-// HN link filtering logic
-// ---------------------------------------------------------------------------
-describe('HN link filtering', () => {
-  // The filtering logic from content.js:
-  // Excludes: "Launch HN", "Show HN", "Ask HN", .pdf links, [video] titles
-  function shouldShowGist(linkTitle, linkUrl) {
-    return (
-      !linkTitle.startsWith('Launch HN') &&
-      !linkTitle.startsWith('Show HN') &&
-      !linkTitle.startsWith('Ask HN') &&
-      !linkUrl.endsWith('.pdf') &&
-      !linkTitle.endsWith('[video]')
-    );
-  }
+// ── Link filtering logic ────────────────────────────────────────────────
+describe('HN link filtering (shouldShowGist)', () => {
+  // Mirrors the filter in content.js lines 9-11
+  const shouldShow = (title, url) =>
+    !title.startsWith('Launch HN') &&
+    !title.startsWith('Show HN') &&
+    !title.startsWith('Ask HN') &&
+    !url.endsWith('.pdf') &&
+    !title.endsWith('[video]');
 
-  test('allows regular article links', () => {
-    expect(shouldShowGist('Some Great Article', 'https://example.com/article')).toBe(true);
+  test('allows normal articles', () => {
+    expect(shouldShow('Interesting Thing', 'https://example.com')).toBe(true);
   });
 
-  test('filters out Launch HN posts', () => {
-    expect(shouldShowGist('Launch HN: My Startup', 'https://example.com')).toBe(false);
+  test.each([
+    ['Launch HN: Startup', 'https://x.com'],
+    ['Show HN: Demo', 'https://x.com'],
+    ['Ask HN: Question?', 'https://x.com'],
+  ])('rejects "%s"', (title, url) => {
+    expect(shouldShow(title, url)).toBe(false);
   });
 
-  test('filters out Show HN posts', () => {
-    expect(shouldShowGist('Show HN: Cool Project', 'https://github.com/cool')).toBe(false);
+  test('rejects PDF links', () => {
+    expect(shouldShow('Paper', 'https://arxiv.org/paper.pdf')).toBe(false);
   });
 
-  test('filters out Ask HN posts', () => {
-    expect(shouldShowGist('Ask HN: Best practices?', 'https://news.ycombinator.com')).toBe(false);
-  });
-
-  test('filters out PDF links', () => {
-    expect(shouldShowGist('Research Paper', 'https://arxiv.org/paper.pdf')).toBe(false);
-  });
-
-  test('filters out video posts', () => {
-    expect(shouldShowGist('Cool Talk [video]', 'https://youtube.com/watch')).toBe(false);
+  test('rejects video titles', () => {
+    expect(shouldShow('Talk [video]', 'https://yt.com')).toBe(false);
   });
 });
