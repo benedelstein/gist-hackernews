@@ -135,3 +135,7 @@ function writeToFirestore(articleTitle, articleSummary, url) {
         console.error("Error adding document: ", error);
     });
 }
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { fetchLink, handleRequest, getSummary, writeToFirestore };
+}

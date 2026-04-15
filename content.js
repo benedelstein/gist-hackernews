@@ -51,3 +51,7 @@ function insertSummary(rowId, summary) {
     $(`#${rowId}`).next('tr').after(summaryHtml);
     $(`#${rowId}`).nextAll('.loader-row').first().remove(); // remove the loader
 }
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { insertSummary };
+}

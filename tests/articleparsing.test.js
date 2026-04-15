@@ -1,11 +1,11 @@
-const fs = require('fs');
-const path = require('path');
+/**
+ * Tests for articleparsing.js — loaded via module.exports.
+ */
 const $ = require('jquery');
-
 global.$ = $;
 
-// Stub Readability
-global.Readability = class {
+// Stub Readability (used by simplifyDom)
+global.Readability = class Readability {
   constructor(doc) { this.doc = doc; }
   parse() {
     const title = this.doc.querySelector('title')?.textContent ?? '';
@@ -13,50 +13,57 @@ global.Readability = class {
   }
 };
 
-// Load source
-const code = fs.readFileSync(path.join(__dirname, '..', 'articleparsing.js'), 'utf8');
-(0, eval)(code);
+const {
+  parseDomFromText,
+  simplifyDom,
+  getArticleText,
+  cleanText,
+  countWords,
+  PARAGRAPH_WORDCOUNT_THRESHOLD,
+  ARTICLE_LENGTH_THRESHOLD,
+} = require('../articleparsing');
 
-// Silence console.log from source
 beforeAll(() => jest.spyOn(console, 'log').mockImplementation());
 afterAll(() => console.log.mockRestore());
 
 // ── countWords ──────────────────────────────────────────────────────────
 describe('countWords', () => {
   test.each([
-    ['single word', 'hello', 1],
-    ['multiple words', 'one two three four', 4],
-    ['extra spaces collapsed', 'one   two   three', 3],
-    ['leading/trailing trimmed', '  hello world  ', 2],
-    ['empty after trim', '   ', 1], // split('') ⇒ [''] → length 1
-  ])('%s → %i', (_label, input, expected) => {
+    ['one', 1],
+    ['one two three', 3],
+    ['  spaced  out  ', 2],
+    ['one   two   three', 3],
+  ])('countWords(%j) → %i', (input, expected) => {
     expect(countWords(input)).toBe(expected);
   });
 });
 
 // ── cleanText ───────────────────────────────────────────────────────────
 describe('cleanText', () => {
-  test('strips "Objective summary:" prefix', () => {
-    // trim runs before replace, so the space after "Objective summary:" remains
-    expect(cleanText('Objective summary: AI is cool.')).toBe(' AI is cool.');
+  test('removes "Objective summary:" prefix', () => {
+    const result = cleanText('Objective summary: This is good.');
+    expect(result).not.toContain('Objective summary:');
+    expect(result).toContain('This is good.');
   });
 
-  test('strips URLs', () => {
-    const out = cleanText('See https://example.com/foo?a=1 for info.');
-    expect(out).not.toContain('https://');
-    expect(out).toContain('for info.');
+  test('removes http and https URLs', () => {
+    const result = cleanText('Visit https://example.com/page?q=1 and http://foo.org/bar today.');
+    expect(result).not.toMatch(/https?:\/\//);
+    expect(result).toContain('today.');
   });
 
-  test('truncates to last sentence boundary', () => {
-    expect(cleanText('Done. Half sent')).toBe('Done.');
+  test('truncates to last sentence when text ends mid-sentence', () => {
+    expect(cleanText('Complete. Incom')).toBe('Complete.');
   });
 
-  test('no truncation when text ends on punctuation', () => {
-    expect(cleanText('All done.')).toBe('All done.');
+  test('keeps text intact when it ends with punctuation', () => {
+    expect(cleanText('All good.')).toBe('All good.');
+    expect(cleanText('Really?')).toBe('Really?');
+    expect(cleanText('Wow!')).toBe('Wow!');
   });
 
-  test('picks the latest punctuation mark among . ? !', () => {
-    expect(cleanText('Really? Yes! But then')).toBe('Really? Yes!');
+  test('picks the latest punctuation among . ? !', () => {
+    expect(cleanText('A. B? C! trailing')).toBe('A. B? C!');
   });
 
   test('returns empty string for empty input', () => {
@@ -66,56 +73,91 @@ describe('cleanText', () => {
 
 // ── parseDomFromText ────────────────────────────────────────────────────
 describe('parseDomFromText', () => {
-  test('returns a Document with parsed elements', () => {
-    const doc = parseDomFromText('<p>Hi</p>');
-    expect(doc.querySelector('p').textContent).toBe('Hi');
+  test('parses HTML into a Document', () => {
+    const doc = parseDomFromText('<p>Hello</p>');
+    expect(doc.querySelector('p').textContent).toBe('Hello');
   });
 
-  test('handles nested structure', () => {
-    const doc = parseDomFromText('<div><ul><li>A</li><li>B</li></ul></div>');
-    expect(doc.querySelectorAll('li')).toHaveLength(2);
+  test('handles multiple nested elements', () => {
+    const doc = parseDomFromText('<ul><li>A</li><li>B</li><li>C</li></ul>');
+    expect(doc.querySelectorAll('li')).toHaveLength(3);
+  });
+
+  test('returns a document even for empty string', () => {
+    const doc = parseDomFromText('');
+    expect(doc).toBeDefined();
+    expect(doc.body).toBeDefined();
+  });
+});
+
+// ── simplifyDom ─────────────────────────────────────────────────────────
+describe('simplifyDom', () => {
+  test('returns object with title and content', () => {
+    const doc = parseDomFromText('<html><head><title>Hello</title></head><body><p>World</p></body></html>');
+    const result = simplifyDom(doc);
+    expect(result).toHaveProperty('title', 'Hello');
+    expect(result).toHaveProperty('content');
+    expect(result.content).toContain('World');
   });
 });
 
 // ── getArticleText ──────────────────────────────────────────────────────
 describe('getArticleText', () => {
   const doc = (html) => parseDomFromText(html);
+  const longEnough = 'This sentence has more than six words easily';
 
   test('prepends the article title', () => {
-    const result = getArticleText(
-      doc('<p>Enough words here to clear the threshold easily.</p>'),
-      'My Title',
-    );
+    const result = getArticleText(doc(`<p>${longEnough}</p>`), 'My Title');
     expect(result).toMatch(/^My Title/);
   });
 
-  test('full-parse: includes paragraphs above word threshold', () => {
+  test('full-parse path: includes long paragraphs, skips short ones', () => {
     const result = getArticleText(
-      doc('<p>Short.</p><p>This paragraph has many words and passes the threshold.</p>'),
+      doc(`<p>Short.</p><p>${longEnough}</p>`),
       'T',
     );
-    expect(result).toContain('This paragraph has many words');
+    expect(result).toContain(longEnough);
     expect(result).not.toContain('Short.');
   });
 
-  test('outline-parse: triggers when header+paragraph pairs exist', () => {
+  test('outline-parse path: triggers with header+paragraph pairs', () => {
     const html = `
-      <h2>Intro</h2><p>First section body that is long enough to count.</p>
-      <h2>Details</h2><p>Second section body also long enough to count here.</p>`;
+      <h2>Section A</h2><p>${longEnough} in section A content here.</p>
+      <h2>Section B</h2><p>${longEnough} in section B content here.</p>`;
     const result = getArticleText(doc(html), 'Title');
-    expect(result).toContain('Intro');
-    expect(result).toContain('Details');
+    expect(result).toContain('Section A');
+    expect(result).toContain('Section B');
   });
 
-  test('truncates to ARTICLE_LENGTH_THRESHOLD (2000 chars)', () => {
-    const long = '<p>' + 'word '.repeat(600) + '</p>';
-    const result = getArticleText(doc(long), 'T');
-    expect(result.length).toBeLessThanOrEqual(2000);
+  test('outline-parse: skips header pairs where paragraph is too short', () => {
+    const html = `
+      <h2>Good</h2><p>${longEnough} with plenty of words here.</p>
+      <h2>Bad</h2><p>Tiny.</p>`;
+    const result = getArticleText(doc(html), 'T');
+    expect(result).toContain('Good');
+    expect(result).not.toContain('Bad');
   });
 
-  test('applies cleanText to final output', () => {
-    const html = '<p>Summary at https://example.com/x and enough words to pass.</p>';
+  test('truncates articles longer than ARTICLE_LENGTH_THRESHOLD', () => {
+    const longParagraph = (longEnough + '. ').repeat(100);
+    const result = getArticleText(doc(`<p>${longParagraph}</p>`), 'T');
+    expect(result.length).toBeLessThanOrEqual(ARTICLE_LENGTH_THRESHOLD);
+  });
+
+  test('applies cleanText — strips URLs from final output', () => {
+    const html = `<p>Read more at https://example.com/article and ${longEnough}.</p>`;
     const result = getArticleText(doc(html), 'T');
     expect(result).not.toContain('https://');
+  });
+});
+
+// ── Constants ───────────────────────────────────────────────────────────
+describe('constants', () => {
+  test('PARAGRAPH_WORDCOUNT_THRESHOLD is 6', () => {
+    expect(PARAGRAPH_WORDCOUNT_THRESHOLD).toBe(6);
+  });
+
+  test('ARTICLE_LENGTH_THRESHOLD is 2000', () => {
+    expect(ARTICLE_LENGTH_THRESHOLD).toBe(2000);
   });
 });
