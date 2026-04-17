@@ -115,3 +115,15 @@ function countWords(text) {
 	text = text.replace(/\n /,"\n");
 	return text.split(' ').length;
 }
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        ARTICLE_LENGTH_THRESHOLD,
+        PARAGRAPH_WORDCOUNT_THRESHOLD,
+        cleanText,
+        countWords,
+        getArticleText,
+        parseDomFromText,
+        simplifyDom
+    };
+}
